@@ -80,6 +80,32 @@ let emptyIn = bufferList([[]], channels: [0])
 copyWithGain(from: emptyIn, to: stereoOut, from: 1, to: 1)
 expect(samples(stereoOut, 0) == [0, 0, 0, 0], "no input gives silence")
 
+expect(DDC.setRequest(vcp: 0x10, value: 70) == [0x84, 0x03, 0x10, 0x00, 0x46, 0x6E ^ 0x51 ^ 0x84 ^ 0x03 ^ 0x10 ^ 0x46], "DDC set brightness packet")
+expect(DDC.getRequest(vcp: 0x10) == [0x82, 0x01, 0x10, 0x6E ^ 0x51 ^ 0x82 ^ 0x01 ^ 0x10], "DDC get brightness packet")
+
+func ddcReply(vcp: UInt8, max: UInt16, current: UInt16, result: UInt8 = 0) -> [UInt8] {
+    let body: [UInt8] = [0x6E, 0x88, 0x02, result, vcp, 0x00, UInt8(max >> 8), UInt8(max & 0xFF), UInt8(current >> 8), UInt8(current & 0xFF)]
+    return body + [body.reduce(0x50, ^), 0x00]
+}
+
+let reply = ddcReply(vcp: 0x10, max: 100, current: 63)
+expect(DDC.parseReply(reply, vcp: 0x10).map { [$0.current, $0.max] } == [63, 100], "DDC reply gives current and max")
+var corrupt = reply
+corrupt[9] ^= 0x01
+expect(DDC.parseReply(corrupt, vcp: 0x10) == nil, "DDC reply with a bad checksum is rejected")
+expect(DDC.parseReply(ddcReply(vcp: 0x62, max: 100, current: 63), vcp: 0x10) == nil, "DDC reply for another code is rejected")
+expect(DDC.parseReply(ddcReply(vcp: 0x10, max: 100, current: 63, result: 1), vcp: 0x10) == nil, "DDC unsupported-code reply is rejected")
+expect(DDC.parseReply(ddcReply(vcp: 0x10, max: 0, current: 0), vcp: 0x10) == nil, "DDC reply with max 0 is rejected")
+expect(DDC.parseReply([0, 0, 0], vcp: 0x10) == nil, "short DDC reply is rejected")
+
+var brightness = BrightnessLevel(value: 63, max: 100)
+expect(brightness.percent == 63, "brightness percent with max 100")
+brightness.set(percent: 120)
+expect(brightness.value == 100, "brightness percent is clamped")
+brightness = BrightnessLevel(value: 0, max: 255)
+brightness.set(percent: 50)
+expect(brightness.value == 128 && brightness.percent == 50, "brightness percent scales to the monitor's max")
+
 if failures > 0 {
     print("\(failures) failed")
     exit(1)

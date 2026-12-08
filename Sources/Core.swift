@@ -90,3 +90,37 @@ private func locate(channel: Int, in list: UnsafeMutableAudioBufferListPointer) 
     }
     return nil
 }
+
+enum DDC {
+    static let brightness: UInt8 = 0x10
+
+    static func setRequest(vcp: UInt8, value: UInt16) -> [UInt8] {
+        let body: [UInt8] = [0x84, 0x03, vcp, UInt8(value >> 8), UInt8(value & 0xFF)]
+        return body + [body.reduce(0x6E ^ 0x51, ^)]
+    }
+
+    static func getRequest(vcp: UInt8) -> [UInt8] {
+        let body: [UInt8] = [0x82, 0x01, vcp]
+        return body + [body.reduce(0x6E ^ 0x51, ^)]
+    }
+
+    static func parseReply(_ reply: [UInt8], vcp: UInt8) -> (current: UInt16, max: UInt16)? {
+        guard reply.count >= 11, reply[2] == 0x02, reply[3] == 0x00, reply[4] == vcp else { return nil }
+        guard reply[0..<10].reduce(0x50, ^) == reply[10] else { return nil }
+        let max = UInt16(reply[6]) << 8 | UInt16(reply[7])
+        let current = UInt16(reply[8]) << 8 | UInt16(reply[9])
+        guard max > 0 else { return nil }
+        return (current, max)
+    }
+}
+
+struct BrightnessLevel: Equatable {
+    var value: UInt16
+    var max: UInt16
+
+    var percent: Int { Int((Double(value) * 100 / Double(max)).rounded()) }
+
+    mutating func set(percent: Int) {
+        value = UInt16((Double(min(Swift.max(percent, 0), 100)) * Double(max) / 100).rounded())
+    }
+}

@@ -17,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let slider = NSSlider(value: 50, minValue: 0, maxValue: 100, target: nil, action: nil)
     private let sliderLabel = NSTextField(labelWithString: "")
 
+    private var displays: [ExternalDisplay] = []
+    private var brightness: [UInt64: BrightnessLevel] = [:]
+    private var brightnessSliders: [UInt64: (slider: NSSlider, label: NSTextField)] = [:]
+    private var displayReload: Timer?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         if defaults.object(forKey: "level") != nil {
             state = VolumeState(level: defaults.double(forKey: "level"), muted: defaults.bool(forKey: "muted"))
@@ -33,6 +38,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         slider.isContinuous = true
 
         AudioSystem.onDefaultOutputChange { [weak self] in self?.refresh() }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        openAtLoginByDefault()
+        reloadDisplays()
         startKeys(prompt: true)
         apply()
         refresh()
@@ -60,6 +68,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSLog("Display Volume: %@", problem!)
         }
         updateIcon()
+    }
+
+    private func openAtLoginByDefault() {
+        guard !defaults.bool(forKey: "loginDefaultApplied") else { return }
+        defaults.set(true, forKey: "loginDefaultApplied")
+        guard SMAppService.mainApp.status != .enabled else { return }
+        do {
+            try SMAppService.mainApp.register()
+        } catch {
+            NSLog("Display Volume: open at login: %@", error.localizedDescription)
+        }
+    }
+
+    @objc private func screensChanged() {
+        displayReload?.invalidate()
+        displayReload = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in self?.reloadDisplays() }
+    }
+
+    private func reloadDisplays() {
+        displays = ExternalDisplay.all()
+        let ids = Set(displays.map(\.id))
+        brightness = brightness.filter { ids.contains($0.key) }
+        brightnessSliders = brightnessSliders.filter { ids.contains($0.key) }
+        readBrightness()
+    }
+
+    private func readBrightness() {
+        for display in displays {
+            display.readBrightness { [weak self] level in
+                guard let self, let level else { return }
+                self.brightness[display.id] = level
+                self.showBrightness(of: display.id)
+            }
+        }
+    }
+
+    private func showBrightness(of id: UInt64) {
+        guard let level = brightness[id], let row = brightnessSliders[id] else { return }
+        row.slider.integerValue = level.percent
+        row.label.stringValue = "\(level.percent)%"
+    }
+
+    @objc private func brightnessMoved(_ slider: NSSlider) {
+        let id = UInt64(slider.tag)
+        guard var level = brightness[id], let display = displays.first(where: { $0.id == id }) else { return }
+        level.set(percent: slider.integerValue)
+        brightness[id] = level
+        brightnessSliders[id]?.label.stringValue = "\(level.percent)%"
+        display.writeBrightness(level.value)
+    }
+
+    private func sliderRow(_ slider: NSSlider, _ label: NSTextField) -> NSMenuItem {
+        let row = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        slider.frame = NSRect(x: 18, y: 4, width: 180, height: 20)
+        label.frame = NSRect(x: 204, y: 6, width: 50, height: 16)
+        label.alignment = .right
+        label.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        row.addSubview(slider)
+        row.addSubview(label)
+        let item = NSMenuItem()
+        item.view = row
+        return item
     }
 
     private func startKeys(prompt: Bool) {
@@ -156,22 +226,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: status, action: nil, keyEquivalent: "")
 
         if isActive {
-            let row = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
-            slider.frame = NSRect(x: 18, y: 4, width: 180, height: 20)
-            sliderLabel.frame = NSRect(x: 204, y: 6, width: 50, height: 16)
-            sliderLabel.alignment = .right
-            sliderLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            row.addSubview(slider)
-            row.addSubview(sliderLabel)
-            let sliderItem = NSMenuItem()
-            sliderItem.view = row
-            menu.addItem(sliderItem)
+            menu.addItem(sliderRow(slider, sliderLabel))
             let mute = menu.addItem(withTitle: "Mute", action: #selector(toggleMute), keyEquivalent: "")
             mute.state = state.muted ? .on : .off
         }
         if problem != nil {
             menu.addItem(withTitle: "Try Again", action: #selector(retry), keyEquivalent: "")
         }
+
+        for display in displays {
+            menu.addItem(.separator())
+            guard brightness[display.id] != nil else {
+                menu.addItem(withTitle: "\(display.name): brightness not available (DDC/CI)", action: nil, keyEquivalent: "")
+                continue
+            }
+            menu.addItem(withTitle: "\(display.name) Brightness", action: nil, keyEquivalent: "")
+            let row = brightnessSliders[display.id] ?? {
+                let slider = NSSlider(value: 50, minValue: 0, maxValue: 100, target: self, action: #selector(brightnessMoved(_:)))
+                slider.isContinuous = true
+                slider.tag = Int(display.id)
+                return (slider, NSTextField(labelWithString: ""))
+            }()
+            brightnessSliders[display.id] = row
+            showBrightness(of: display.id)
+            menu.addItem(sliderRow(row.slider, row.label))
+        }
+        readBrightness()
 
         menu.addItem(.separator())
         let on = menu.addItem(withTitle: "Control Displays Without Volume", action: #selector(toggleEnabled), keyEquivalent: "")
