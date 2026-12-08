@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults = UserDefaults.standard
     private let bridge = AudioBridge()
     private let hud = HUD()
+    private let modes = ModeKeeper()
     private lazy var keys = KeyTap { [unowned self] event, fine in self.handle(event, fine: fine) }
     private var statusItem: NSStatusItem!
     private var state = VolumeState(level: 0.5, muted: false)
@@ -36,6 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         startKeys(prompt: true)
         apply()
         refresh()
+        modes.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -129,6 +131,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func toggleKeepModes() {
+        modes.setEnabled(!modes.enabled)
+    }
+
+    @objc private func keepCurrentMode(_ sender: NSMenuItem) {
+        guard let display = sender.representedObject as? ActiveDisplay else { return }
+        modes.keepCurrentMode(of: display)
+    }
+
+    @objc private func forgetMode(_ sender: NSMenuItem) {
+        guard let display = sender.representedObject as? ActiveDisplay else { return }
+        modes.forget(display)
+    }
+
+    private func addModeItems(to menu: NSMenu) {
+        let toggle = menu.addItem(withTitle: "Keep Display Modes", action: #selector(toggleKeepModes), keyEquivalent: "")
+        toggle.state = modes.enabled ? .on : .off
+        if let problem = modes.problem {
+            menu.addItem(withTitle: "Mode error: \(problem)", action: nil, keyEquivalent: "")
+        }
+        let kept = modes.kept
+        for display in modes.activeDisplays() {
+            let wanted = keptMode(for: display.identity, in: kept)
+            if let wanted {
+                menu.addItem(withTitle: "\(display.name): keeping \(wanted.label)", action: nil, keyEquivalent: "")
+            }
+            if let current = display.current, wanted.map({ !current.matches($0) }) ?? true {
+                let title = wanted == nil ? "Keep \(display.name) at \(current.label)" : "Keep \(display.name) at \(current.label) Instead"
+                let keep = menu.addItem(withTitle: title, action: #selector(keepCurrentMode(_:)), keyEquivalent: "")
+                keep.representedObject = display
+            }
+            if wanted != nil {
+                let forget = menu.addItem(withTitle: "Stop Keeping \(display.name) Mode", action: #selector(forgetMode(_:)), keyEquivalent: "")
+                forget.representedObject = display
+            }
+        }
+    }
+
     @objc private func openAccessibility() {
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
@@ -172,6 +212,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if problem != nil {
             menu.addItem(withTitle: "Try Again", action: #selector(retry), keyEquivalent: "")
         }
+
+        menu.addItem(.separator())
+        addModeItems(to: menu)
 
         menu.addItem(.separator())
         let on = menu.addItem(withTitle: "Control Displays Without Volume", action: #selector(toggleEnabled), keyEquivalent: "")

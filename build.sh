@@ -14,7 +14,7 @@ cd "$ROOT"
 mkdir -p build
 
 if [ "${1:-}" = test ]; then
-  swiftc -swift-version 5 -sdk "$SDK" Sources/Core.swift tests/main.swift -o build/core-tests
+  swiftc -swift-version 5 -sdk "$SDK" Sources/Core.swift Sources/ModeRule.swift tests/main.swift -o build/core-tests
   build/core-tests
   exit 0
 fi
